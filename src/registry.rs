@@ -1,6 +1,6 @@
 //! What this copy offers, for the other Mod Tools products.
 //!
-//! `--capabilities` prints it as one JSON line ([`capabilities_json`]); Dragon (bb-linker) asks before it carries stock
+//! `--capabilities` prints it as one JSON line ([`capabilities_json`]); Dragon asks before it carries stock
 //! sounds. An installed copy also leaves it in the shared components registry,
 //! `%LOCALAPPDATA%\BO3ModTools\components\<install hash>\ultrasound.json`, where Apex, Blackbird and the Stock
 //! Library read which components an install has. The install hash is the one every product uses: FNV-1a 64 of the
