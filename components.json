@@ -1,0 +1,18 @@
+{
+  "schema": "gscode.components/0",
+  "release": "ultrasound",
+  "repo": "Blakintosh/ultrasound",
+  "about": "What an installer installs. Paths are relative to the BO3 folder. The component shares the release version (Cargo.toml). release.ps1 refuses to pack unless the zip holds exactly these files, then writes this into the zip as ultrasound.json with the version and each file's size and SHA-256. sound/libFLAC.dll is Treyarch's own build, so the installer backs up the stock copy rather than deleting it. The schema is described in gscode-installer's design (components, capabilities, receipts).",
+  "components": [
+    {
+      "id": "ultrasound",
+      "name": "Ultrasound",
+      "summary": "Faster sound linking, with long-standing snd_convert bugs fixed.",
+      "busy": ["snd_convert.exe", "linker_modtools.exe"],
+      "files": [
+        { "path": "sound/snd_convert.exe" },
+        { "path": "sound/libFLAC.dll" }
+      ]
+    }
+  ]
+}

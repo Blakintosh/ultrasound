@@ -132,7 +132,8 @@ cargo build --release
 ```
 
 `target\release` then holds `ultrasound.exe` and `libFLAC.dll`; it installs as `sound\snd_convert.exe`.
-`release.ps1` builds the release zip and `ultrasound-setup.exe`. A build named `ultrasound.exe` never updates
+`release.ps1` builds the release zip, with `ultrasound.json` (this repo's `components.json`, filled in) inside;
+`ultrasound-setup.exe` is built from that zip by gscode-installer's release train. A build named `ultrasound.exe` never updates
 itself. For the test suite and the compatibility audit, see [Testing changes](docs/testing.md).
 
 ## Disclaimer
