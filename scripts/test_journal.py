@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import time
 
 from audit import Project, digest, require
 
@@ -106,7 +107,18 @@ def main():
         finally:
             mapping.close()
         compare("mapping closed", expect_hits=4)
-        compare("after mapping recovery", expect_hits=5)
+        # Windows may log the mapping's last write after it is closed, and the file is then rightly hashed once more.
+        # Reuse has to come back shortly, and every build until then still has to match full hashing.
+        deadline = time.monotonic() + 30
+        builds = 1
+        while True:
+            compare(f"after mapping recovery, build {builds}")
+            if report["cases"][-1]["journal_hits"] == 5:
+                break
+            require(time.monotonic() < deadline, f"after mapping recovery: no reuse after {builds} builds: {report['cases'][-1]}")
+            builds += 1
+            time.sleep(0.5)
+        print(f"after mapping recovery: every source reused on build {builds}")
 
         for field in ("journal", "usn", "file", "volume"):
             for path in (project.root / "pc").rglob("*.usn.json"):
