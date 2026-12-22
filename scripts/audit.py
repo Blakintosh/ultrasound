@@ -486,6 +486,8 @@ def main():
         require(result.returncode == 0, result.stdout + result.stderr)
         print(result.stdout.strip(), flush=True)
 
+    # Where Cargo puts test executables depends on its version and configuration, so let them find libFLAC.dll anywhere.
+    os.environ["PATH"] = str(REPO / "lib") + os.pathsep + os.environ["PATH"]
     try:
         report["commit"] = command(["git", "rev-parse", "HEAD"]).stdout.strip()
         report["working_tree"] = command(["git", "status", "--short"]).stdout
