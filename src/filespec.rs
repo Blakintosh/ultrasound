@@ -14,13 +14,91 @@ pub struct ResolvedFile {
     pub target_name: String,
 }
 
+/// The source trees a FileSpec is looked up in: `sound_assets\<spec>` for the shared (`all`) locale and
+/// `soundloc_assets\<SearchName>\<spec>` for each language. Only languages that have a folder are kept, so a
+/// project without localized sounds pays nothing for them.
+pub struct AssetRoots {
+    shared: PathBuf,
+    localized_base: PathBuf,
+    /// (SearchName, folder). Several languages can share a SearchName (`english` and `polish` are both `en`).
+    localized: Vec<(String, PathBuf)>,
+}
+
+impl AssetRoots {
+    pub fn new(env: &Env, locales: &[RowLocale]) -> Self {
+        let localized_base = env.get_source_asset_dir(true);
+        let mut localized: Vec<(String, PathBuf)> = Vec::new();
+        for locale in locales.iter().filter(|l| !l.is_shared) {
+            let dir = localized_base.join(&locale.search_name);
+            if !localized
+                .iter()
+                .any(|(name, _)| *name == locale.search_name)
+                && dir.is_dir()
+            {
+                localized.push((locale.search_name.clone(), dir));
+            }
+        }
+        Self {
+            shared: env.get_source_asset_dir(false),
+            localized_base,
+            localized,
+        }
+    }
+
+    /// The files `spec` names in `language`'s own tree.
+    fn own(&self, language: &RowLocale, spec: &str) -> Result<Vec<PathBuf>, String> {
+        if language.is_shared {
+            return enumerate_sources(&self.shared.join(spec));
+        }
+        match self
+            .localized
+            .iter()
+            .find(|(name, _)| *name == language.search_name)
+        {
+            Some((_, dir)) => enumerate_sources(&dir.join(spec)),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// The files `spec` names for `language`: empty when only other locales have it, which is normal (the shared
+    /// bank has no localized sounds, a language's bank has nothing else). As in Treyarch's converter, a spec that
+    /// no locale has is an error, and so is one that is both shared and localized.
+    fn find(&self, language: &RowLocale, spec: &str) -> Result<Vec<PathBuf>, String> {
+        let shared = enumerate_sources(&self.shared.join(spec))?;
+        let mut localized = None;
+        for (_, dir) in &self.localized {
+            if let Some(first) = enumerate_sources(&dir.join(spec))?.into_iter().next() {
+                localized = Some(first);
+                break;
+            }
+        }
+        match (shared.first(), localized) {
+            (None, None) => Err(format!(
+                "no files matched filespec '{}' (looked in {} and each language in {})",
+                spec,
+                self.shared.join(spec).display(),
+                self.localized_base.display()
+            )),
+            (Some(shared), Some(localized)) => Err(format!(
+                "filespec '{}' is both localized and not localized: {} and {}. Keep one of them",
+                spec,
+                shared.display(),
+                localized.display()
+            )),
+            _ if language.is_shared => Ok(shared),
+            _ => self.own(language, spec),
+        }
+    }
+}
+
 /// Resolve `file_spec` (a path relative to the asset root) to a list of WAV,
 /// FLAC or OGG source files, each with a deterministic target filename.
 ///
 /// There are no wildcards: a filespec resolves either to a single file or to
-/// every supported file directly inside a directory.
+/// every supported file directly inside a directory. The result is empty when
+/// the files belong to other locales; see [`AssetRoots::find`].
 pub fn expand(
-    env: &Env,
+    roots: &AssetRoots,
     alias: &RowAlias,
     platform: &RowPlatform,
     language: &RowLocale,
@@ -31,49 +109,52 @@ pub fn expand(
         return Ok(Vec::new());
     }
 
-    // A filespec is partitioned strictly by locale. For a non-shared locale
-    // (e.g. `en`), look only under `soundloc_assets/<search_name>/<spec>`;
-    // shared assets live under `sound_assets/<spec>` and belong to the `all`
-    // bank. No fallback between trees — a shared weapon foley is *supposed*
-    // to be absent from the English bank so the runtime loads it from `all`
-    // at playback time.
-    let candidate = if language.is_shared {
-        env.get_source_asset_dir(false).join(file_spec)
-    } else {
-        let localized = format!("{}/{}", language.search_name, file_spec);
-        env.get_source_asset_dir(true).join(&localized)
-    };
-    let sources = enumerate_sources(&candidate)?;
-    if sources.is_empty() {
-        // Missing files are fatal only for the shared bank. A localized bank
-        // legitimately contains nothing for most aliases, so silently drop
-        // the filespec.
-        if language.is_shared {
-            return Err(format!(
-                "no files matched filespec '{}' (looked in {})",
-                file_spec,
-                candidate.display()
-            ));
+    let mut sources = roots.find(language, file_spec)?;
+    if !language.is_shared
+        && let Some(spec) = gendered_spec(alias, file_spec)
+    {
+        let gendered = roots.own(language, &spec)?;
+        if !gendered.is_empty() {
+            sources = gendered;
         }
-        return Ok(Vec::new());
     }
 
-    let mut out = Vec::with_capacity(sources.len());
-    for src in sources {
-        let target_name = build_target_name(
-            env,
-            alias,
-            platform,
-            language,
-            &src,
-            looping_override.as_ref(),
-        )?;
-        out.push(ResolvedFile {
-            source_path: src,
-            target_name,
-        });
+    sources
+        .into_iter()
+        .map(|source_path| {
+            let target_name = build_target_name(
+                roots,
+                alias,
+                platform,
+                language,
+                &source_path,
+                looping_override.as_ref(),
+            )?;
+            Ok(ResolvedFile {
+                source_path,
+                target_name,
+            })
+        })
+        .collect()
+}
+
+/// Localized player lines name their default recording, `line_d.wav` or `line_d_s.wav`. A row whose third context
+/// is `plr_gender` plays `_m` (male) or `_f` (female) in place of `_d` when the language has that recording.
+fn gendered_spec(alias: &RowAlias, file_spec: &str) -> Option<String> {
+    if alias.context_type_2 != "plr_gender" {
+        return None;
     }
-    Ok(out)
+    let letter = match alias.context_value_2.as_str() {
+        "male" => 'm',
+        "female" => 'f',
+        _ => return None,
+    };
+    let (stem, extension) = file_spec.rsplit_once('.')?;
+    ["_d", "_d_s"].iter().find_map(|suffix| {
+        let base = stem.strip_suffix(suffix)?;
+        let suffix = suffix.replacen('d', &letter.to_string(), 1);
+        Some(format!("{base}{suffix}.{extension}"))
+    })
 }
 
 fn is_supported_audio(path: &Path) -> bool {
@@ -114,9 +195,11 @@ fn enumerate_sources(full: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 /// Build `{StorageChar}{LoopingChar}{Compression}.{Platform}.snd` appended to
-/// the source base name, with any leading language prefix stripped.
+/// the source path relative to its asset root. A localized sound keeps its
+/// language folder (`en\vox\line.LN100.pc.snd`), as in Treyarch's banks, so it can
+/// never share a name with a shared sound.
 fn build_target_name(
-    env: &Env,
+    roots: &AssetRoots,
     alias: &RowAlias,
     platform: &RowPlatform,
     language: &RowLocale,
@@ -150,12 +233,14 @@ fn build_target_name(
         AliasLooping::Nonlooping => 'N',
     };
 
-    // Strip (in order) the localized asset root, the shared asset root, a
-    // leading language-name segment, and any leading separators. What's left
-    // is the path relative to the asset root. Pure string manipulation — no
-    // PathBuf::join, which produces mixed separators on Windows when the base
-    // path already contains forward slashes.
-    let rel = strip_asset_root_prefix(env, source, &language.search_name);
+    let root = if language.is_shared {
+        &roots.shared
+    } else {
+        &roots.localized_base
+    };
+    let rel = source
+        .strip_prefix(root)
+        .map_err(|_| format!("{} isn't inside {}", source.display(), root.display()))?;
     // Canonicalize separators to '\' (the on-disk bank format uses backslashes).
     let mut rel_str = rel.to_string_lossy().replace('/', "\\");
     // Replace the trailing `.wav` (or whatever extension) with the suffix.
@@ -178,48 +263,6 @@ fn build_target_name(
     );
     rel_str.push_str(&suffix);
     Ok(rel_str)
-}
-
-/// Strip asset-root and language-prefix components from an absolute source
-/// path, leaving only the portion relative to the asset root.
-fn strip_asset_root_prefix(env: &Env, path: &Path, language: &str) -> PathBuf {
-    let s_forward = path.to_string_lossy().replace('\\', "/");
-    let localized_root = env
-        .get_source_asset_dir(true)
-        .to_string_lossy()
-        .replace('\\', "/");
-    let shared_root = env
-        .get_source_asset_dir(false)
-        .to_string_lossy()
-        .replace('\\', "/");
-
-    let mut s = s_forward.as_str();
-    if s.to_ascii_lowercase()
-        .starts_with(&localized_root.to_ascii_lowercase())
-    {
-        s = &s[localized_root.len()..];
-    }
-    if s.to_ascii_lowercase()
-        .starts_with(&shared_root.to_ascii_lowercase())
-    {
-        s = &s[shared_root.len()..];
-    }
-    // Strip leading separators.
-    while s.starts_with('/') || s.starts_with('\\') {
-        s = &s[1..];
-    }
-    // Strip leading language segment.
-    let lang_prefix = format!("{}/", language);
-    if s.to_ascii_lowercase()
-        .starts_with(&lang_prefix.to_ascii_lowercase())
-    {
-        s = &s[lang_prefix.len()..];
-    }
-    // Strip leading separators again for good measure.
-    while s.starts_with('/') || s.starts_with('\\') {
-        s = &s[1..];
-    }
-    PathBuf::from(s)
 }
 
 #[cfg(test)]
@@ -260,5 +303,78 @@ mod tests {
         let err = enumerate_sources(&dir).unwrap_err();
         assert!(err.contains("has space.wav"), "{err}");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn locale(name: &str, search_name: &str, is_shared: bool) -> RowLocale {
+        RowLocale {
+            name: name.into(),
+            search_name: search_name.into(),
+            deploy_name: search_name.into(),
+            cache_name: name.into(),
+            is_shared,
+            compression_scale: 1.0,
+        }
+    }
+
+    #[test]
+    fn a_spec_belongs_to_the_shared_tree_or_to_languages() {
+        let root = std::env::temp_dir().join(format!("ultrasound-locales-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for file in [
+            "sound_assets/tone.wav",
+            "sound_assets/dup.wav",
+            "soundloc_assets/en/dup.wav",
+            "soundloc_assets/en/vox/line.wav",
+        ] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"").unwrap();
+        }
+        let all = locale("all", "", true);
+        let english = locale("english", "en", false);
+        let polish = locale("polish", "en", false);
+        let french = locale("french", "fr", false);
+        let locales = [all.clone(), english.clone(), polish.clone(), french.clone()];
+        let base = root.join("soundloc_assets");
+        let roots = AssetRoots {
+            shared: root.join("sound_assets"),
+            localized: vec![("en".into(), base.join("en"))],
+            localized_base: base,
+        };
+        let count = |locale: &RowLocale, spec: &str| roots.find(locale, spec).unwrap().len();
+
+        assert_eq!(count(&all, "tone.wav"), 1);
+        assert_eq!(count(&english, "tone.wav"), 0);
+        assert_eq!(count(&all, "vox\\line.wav"), 0);
+        assert_eq!(count(&english, "vox\\line.wav"), 1);
+        assert_eq!(count(&polish, "vox\\line.wav"), 1);
+        assert_eq!(count(&french, "vox\\line.wav"), 0);
+        for locale in &locales {
+            let missing = roots.find(locale, "gone.wav").unwrap_err();
+            assert!(missing.contains("no files matched"), "{missing}");
+            let both = roots.find(locale, "dup.wav").unwrap_err();
+            assert!(both.contains("both localized and not"), "{both}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn gender_contexts_replace_the_default_recording() {
+        let path =
+            std::env::temp_dir().join(format!("ultrasound-gender-{}.csv", std::process::id()));
+        std::fs::write(
+            &path,
+            "Name,ContextType2,ContextValue2\na,plr_gender,male\na,plr_gender,female\na,plr_gender,none\na,water,male\n",
+        )
+        .unwrap();
+        let rows: Vec<RowAlias> = crate::tables::load_table_relaxed(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let spec = |row: usize, spec: &str| gendered_spec(&rows[row], spec);
+
+        assert_eq!(spec(0, "vox\\a_d.wav").as_deref(), Some("vox\\a_m.wav"));
+        assert_eq!(spec(1, "vox\\a_d_s.wav").as_deref(), Some("vox\\a_f_s.wav"));
+        assert_eq!(spec(0, "vox\\a.wav"), None);
+        assert_eq!(spec(2, "vox\\a_d.wav"), None);
+        assert_eq!(spec(3, "vox\\a_d.wav"), None);
     }
 }

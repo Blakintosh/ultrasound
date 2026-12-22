@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.2.0
+
+Localized sounds in `soundloc_assets` now build as they do with Treyarch's converter.
+
+* A sound that exists only in a language's folder, such as `soundloc_assets\en\vox\line.wav`, no longer fails the build
+  with "no files matched filespec". It goes into that language's bank, and its alias into that language's table.
+* Each language's alias table lists only the aliases whose sounds that language has. Before, it listed every alias in the
+  zone, most of them without a file.
+* Localized sounds keep their language folder in their bank name (`en\vox\line.LN100.pc.snd`), so they can't be mistaken
+  for a shared sound. They're converted again once.
+* An alias with the `plr_gender` context in `ContextType2` and a FileSpec ending in `_d.wav` or `_d_s.wav` plays the
+  language's `_m` or `_f` recording when there is one.
+* A FileSpec that names a folder in `soundloc_assets` plays every file in it, not only the first.
+* A sound that is in both `sound_assets` and `soundloc_assets` is now an error that names both files, as with Treyarch's
+  converter. Keep one of them. So is a sound that no language has, whichever language is being built.
+* An alias whose FileSpec, FileSpecSustain and FileSpecRelease aren't all in the same language is left out, as with
+  Treyarch's converter, but now with a warning.
+
 ## 1.1.0
 
 * Shipped sounds for stock-carried aliases. When the Linker's stock carry (Dragon) has copied sound aliases that only a

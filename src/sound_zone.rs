@@ -11,7 +11,7 @@ use crate::converter::{
 };
 use crate::duk::Duck;
 use crate::env::Env;
-use crate::filespec;
+use crate::filespec::{self, AssetRoots, ResolvedFile};
 use crate::music::MusicSet;
 use crate::sound_data_snapshot::SoundDataSnapshot;
 use crate::sound_zone_config::{SoundZoneConfig, SoundZoneTableType};
@@ -21,6 +21,7 @@ use crate::tables::load_table_relaxed;
 use crate::tables::row_alias::RowAlias;
 use crate::tables::row_ambient::RowAmbient;
 use crate::tables::row_locale::RowLocale;
+use crate::tables::row_platform::RowPlatform;
 use crate::tables::row_reverb::RowReverb;
 use crate::tables::row_script_id_lookup::RowScriptIdLookup;
 
@@ -50,6 +51,8 @@ pub struct SoundZone {
     pub loaded_files: HashMap<String, SoundAssetBankSourceAsset>,
     pub streamed_files: HashMap<String, SoundAssetBankSourceAsset>,
     pub aliases: Vec<RowAlias>,
+    /// Ducks the zone's aliases name, including aliases whose rows are in another locale's table.
+    pub alias_ducks: BTreeSet<String>,
     pub ambients: Vec<RowAmbient>,
     pub reverbs: Vec<RowReverb>,
     pub ducks: Vec<Duck>,
@@ -78,6 +81,7 @@ impl SoundZone {
             loaded_files: HashMap::new(),
             streamed_files: HashMap::new(),
             aliases: Vec::new(),
+            alias_ducks: BTreeSet::new(),
             ambients: Vec::new(),
             reverbs: Vec::new(),
             ducks: Vec::new(),
@@ -196,113 +200,37 @@ impl SoundZone {
         //     full rationale and key composition.
         dedup_aliases(&mut zone.aliases);
 
+        // Ducks named by any alias belong to the zone, whichever locale its
+        // sounds are in, so collect them before rows are left to their locales.
+        zone.alias_ducks = zone
+            .aliases
+            .iter()
+            .map(|a| a.duck.trim())
+            .filter(|d| !d.is_empty() && !d.eq_ignore_ascii_case("default"))
+            .map(str::to_string)
+            .collect();
+
         // 3. Parallel filespec expansion. Each alias independently produces
-        //    pending bank assets; merge serially into the two HashMaps,
-        //    rejecting duplicate targets that would need different output.
-        let env = &snapshot.env;
-        let platform_ref = &platform;
-        let language_ref = &language;
-        let per_alias: Vec<Vec<PendingBankAsset>> =
-            zone.aliases
-                .par_iter_mut()
-                .map(|alias| -> Result<Vec<_>, String> {
-                    if alias.file_spec.is_empty()
-                        && alias.file_spec_sustain.is_empty()
-                        && alias.file_spec_release.is_empty()
-                    {
-                        return Ok(Vec::new());
-                    }
-                    if !alias_for_platform(alias, platform_name) {
-                        return Ok(Vec::new());
-                    }
-                    let storage_enum = alias.storage.clone().ok_or_else(|| {
-                        format!("alias '{}' has FileSpec but no Storage", alias.name)
-                    })?;
-                    let looping_enum = alias.looping.clone().ok_or_else(|| {
-                        format!("alias '{}' has FileSpec but no Looping", alias.name)
-                    })?;
-                    let is_streamed = matches!(storage_enum, AliasStorage::Streamed);
-                    // Per-alias override wins; otherwise fall back to the
-                    // zone's DefaultAudioCompression.
-                    let compression_level = alias
-                        .compression_level
-                        .unwrap_or(config.default_audio_compression);
-
-                    // Clone spec strings so we don't keep an immutable borrow
-                    // on `alias` across the writeback below.
-                    let specs: [(String, Option<AliasLooping>); 3] = [
-                        (alias.file_spec.clone(), None),
-                        (alias.file_spec_sustain.clone(), Some(AliasLooping::Looping)),
-                        (alias.file_spec_release.clone(), None),
-                    ];
-
-                    let mut out = Vec::new();
-                    for (idx, (spec, override_loop)) in specs.iter().enumerate() {
-                        if spec.is_empty() {
-                            continue;
-                        }
-                        let resolved = filespec::expand(
-                            env,
-                            alias,
-                            platform_ref,
-                            language_ref,
-                            spec,
-                            override_loop.clone(),
-                        )
-                        .map_err(|e| format!("alias '{}': {}", alias.name, e))?;
-
-                        // Populate FileSource / FileTarget on the alias row so
-                        // the emitted .sz binds the alias to its encoded asset.
-                        // We keep a 1:1 mapping with the input CSV row, so use
-                        // the first resolved file as the canonical (source,
-                        // target) pair for this row.
-                        if let Some(rf) = resolved.first() {
-                            let source_str = rf.source_path.to_string_lossy().into_owned();
-                            let target_str = rf.target_name.clone();
-                            match idx {
-                                0 => {
-                                    alias.file_source = source_str;
-                                    alias.file_target = target_str;
-                                }
-                                1 => {
-                                    alias.file_source_sustain = source_str;
-                                    alias.file_target_sustain = target_str;
-                                }
-                                2 => {
-                                    alias.file_source_release = source_str;
-                                    alias.file_target_release = target_str;
-                                }
-                                _ => unreachable!("specs has exactly 3 entries"),
-                            }
-                        }
-
-                        let effective_looping = override_loop
-                            .clone()
-                            .unwrap_or_else(|| looping_enum.clone());
-                        for rf in resolved {
-                            let source_name = rf.source_path.to_string_lossy().into_owned();
-                            out.push(PendingBankAsset {
-                                alias_name: alias.name.clone(),
-                                is_streamed,
-                                converted_name: rf.target_name,
-                                asset: SoundAssetBankSourceAsset {
-                                    source_name,
-                                    looping: to_converter_looping(&effective_looping),
-                                    storage: to_converter_storage(&storage_enum),
-                                    compression_level,
-                                    platform: platform_ref.clone(),
-                                },
-                            });
-                        }
-                    }
-                    Ok(out)
-                })
+        //    its rows for this locale and their pending bank assets; merge
+        //    serially, rejecting duplicate targets that would need different
+        //    output.
+        let context = ExpandContext {
+            roots: AssetRoots::new(&snapshot.env, &snapshot.locales),
+            platform: &platform,
+            language: &language,
+            default_compression_level: config.default_audio_compression,
+        };
+        let per_alias: Vec<(Vec<RowAlias>, Vec<PendingBankAsset>)> =
+            std::mem::take(&mut zone.aliases)
+                .into_par_iter()
+                .map(|alias| context.expand(alias))
                 .collect::<Result<Vec<_>, String>>()?;
 
         let mut loaded_origins: HashMap<String, String> = HashMap::new();
         let mut streamed_origins: HashMap<String, String> = HashMap::new();
-        for group in per_alias {
-            for pending in group {
+        for (rows, assets) in per_alias {
+            zone.aliases.extend(rows);
+            for pending in assets {
                 let (dest, origins) = if pending.is_streamed {
                     (&mut zone.streamed_files, &mut streamed_origins)
                 } else {
@@ -371,13 +299,7 @@ impl SoundZone {
             // zone config's Ducks list, passed through verbatim (they aren't
             // checked against the loaded .duk files). Empty and `default`
             // mean "no duck".
-            let mut duck_names: BTreeSet<String> = BTreeSet::new();
-            for a in &self.aliases {
-                let d = a.duck.trim();
-                if !d.is_empty() && !d.eq_ignore_ascii_case("default") {
-                    duck_names.insert(d.to_string());
-                }
-            }
+            let mut duck_names = self.alias_ducks.clone();
             for am in &self.ambients {
                 let d = am.duck.trim();
                 if !d.is_empty() && !d.eq_ignore_ascii_case("default") {
@@ -502,6 +424,157 @@ fn collect_ambient_reverbs(
     Ok(reverbs)
 }
 
+/// What every alias of a zone is expanded against.
+struct ExpandContext<'a> {
+    roots: AssetRoots,
+    platform: &'a RowPlatform,
+    language: &'a RowLocale,
+    /// The zone's `DefaultAudioCompression`, for aliases without their own level.
+    default_compression_level: CompressionLevel,
+}
+
+impl ExpandContext<'_> {
+    /// The rows `alias` has in this locale's table, and the sounds they put in its banks.
+    ///
+    /// As in Treyarch's converter, a locale lists only the aliases whose sounds it has: localized ones are in
+    /// their language's table and not in the shared one, and aliases without a sound (which only name others)
+    /// are shared. The engine reads both tables, so a row without its files would be a silent variant.
+    fn expand(
+        &self,
+        mut alias: RowAlias,
+    ) -> Result<(Vec<RowAlias>, Vec<PendingBankAsset>), String> {
+        let shared = self.language.is_shared;
+        let keep_shared = |alias| (if shared { vec![alias] } else { Vec::new() }, Vec::new());
+        if alias.file_spec.is_empty()
+            && alias.file_spec_sustain.is_empty()
+            && alias.file_spec_release.is_empty()
+        {
+            return Ok(keep_shared(alias));
+        }
+        if !alias_for_platform(&alias, &self.platform.platform) {
+            return Ok(keep_shared(alias));
+        }
+        let storage = alias
+            .storage
+            .clone()
+            .ok_or_else(|| format!("alias '{}' has FileSpec but no Storage", alias.name))?;
+        let looping = alias
+            .looping
+            .clone()
+            .ok_or_else(|| format!("alias '{}' has FileSpec but no Looping", alias.name))?;
+
+        // Attack, sustain (always looping) and release. `None` is a column the alias doesn't use.
+        let resolve = |spec: &str, looping: Option<AliasLooping>| {
+            if spec.is_empty() {
+                return Ok(None);
+            }
+            filespec::expand(
+                &self.roots,
+                &alias,
+                self.platform,
+                self.language,
+                spec,
+                looping,
+            )
+            .map(Some)
+            .map_err(|e| format!("alias '{}': {}", alias.name, e))
+        };
+        let parts = [
+            resolve(&alias.file_spec, None)?,
+            resolve(&alias.file_spec_sustain, Some(AliasLooping::Looping))?,
+            resolve(&alias.file_spec_release, None)?,
+        ];
+        let missing = |part: &Option<Vec<ResolvedFile>>| part.as_ref().is_some_and(Vec::is_empty);
+        if parts.iter().any(missing) {
+            // Usually every part is in another locale. An alias split between locales has no table to be in.
+            if parts.iter().flatten().any(|files| !files.is_empty()) {
+                eprintln!(
+                    "warning: alias '{}' is left out of [{}]: only some of its FileSpec, FileSpecSustain and FileSpecRelease files are in that language",
+                    alias.name, self.language.name
+                );
+            }
+            return Ok((Vec::new(), Vec::new()));
+        }
+
+        // Per-alias override wins; otherwise fall back to the zone's
+        // DefaultAudioCompression.
+        let compression_level = alias
+            .compression_level
+            .unwrap_or(self.default_compression_level);
+        let mut assets = Vec::new();
+        for (index, files) in parts.iter().enumerate() {
+            let looping = if index == 1 {
+                &AliasLooping::Looping
+            } else {
+                &looping
+            };
+            for file in files.iter().flatten() {
+                assets.push(PendingBankAsset {
+                    alias_name: alias.name.clone(),
+                    is_streamed: matches!(storage, AliasStorage::Streamed),
+                    converted_name: file.target_name.clone(),
+                    asset: SoundAssetBankSourceAsset {
+                        source_name: file.source_path.to_string_lossy().into_owned(),
+                        looping: to_converter_looping(looping),
+                        storage: to_converter_storage(&storage),
+                        compression_level,
+                        platform: self.platform.clone(),
+                    },
+                });
+            }
+        }
+
+        // FileSource / FileTarget bind the emitted row to its encoded assets.
+        let [attack, sustain, release] = parts.map(|part| match part {
+            Some(files) => files.into_iter().map(Some).collect(),
+            None => vec![None],
+        });
+        if shared {
+            // One row per source row: a folder's first file only (B007).
+            set_resolved_files(&mut alias, &attack[0], &sustain[0], &release[0]);
+            return Ok((vec![alias], assets));
+        }
+        let mut rows = Vec::with_capacity(attack.len() * sustain.len() * release.len());
+        for attack in &attack {
+            for sustain in &sustain {
+                for release in &release {
+                    let mut row = alias.clone();
+                    set_resolved_files(&mut row, attack, sustain, release);
+                    row.platform = self.platform.platform.clone();
+                    row.language = self.language.name.clone();
+                    rows.push(row);
+                }
+            }
+        }
+        Ok((rows, assets))
+    }
+}
+
+fn set_resolved_files(
+    row: &mut RowAlias,
+    attack: &Option<ResolvedFile>,
+    sustain: &Option<ResolvedFile>,
+    release: &Option<ResolvedFile>,
+) {
+    let set = |file: &Option<ResolvedFile>, source: &mut String, target: &mut String| {
+        if let Some(file) = file {
+            *source = file.source_path.to_string_lossy().into_owned();
+            *target = file.target_name.clone();
+        }
+    };
+    set(attack, &mut row.file_source, &mut row.file_target);
+    set(
+        sustain,
+        &mut row.file_source_sustain,
+        &mut row.file_target_sustain,
+    );
+    set(
+        release,
+        &mut row.file_source_release,
+        &mut row.file_target_release,
+    );
+}
+
 struct PendingBankAsset {
     alias_name: String,
     is_streamed: bool,
@@ -578,7 +651,6 @@ fn to_converter_storage(s: &AliasStorage) -> CvStorage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tables::row_platform::RowPlatform;
 
     fn test_asset(
         source_name: &str,

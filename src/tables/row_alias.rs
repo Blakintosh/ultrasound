@@ -48,7 +48,7 @@ where
     }
 }
 
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct RowAlias {
     #[serde(rename = "Name", default)]
     pub name: String,

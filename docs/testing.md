@@ -116,7 +116,7 @@ and benchmarks are unaffected.
 | WAV | Exact PCM decode; mono/stereo conversion; 24 to 48 kHz conversion | More export formats and audible resampling quality |
 | FLAC/OGG | Generated codec tests, mono/stereo, frame/channel checks; FLAC sample comparison | Full CLI input coverage for FLAC/OGG, listening |
 | Aliases | Template inheritance, generated targets, sustain/release, looping/storage transitions | Full configuration semantics and game playback |
-| Locales | Shared, English-only voice, empty French banks | A representative multilingual map |
+| Locales | Shared, English-only voice, empty French banks; per-language tables, banks, names and errors that match output recorded from Treyarch's converter | A representative multilingual map, linked and played |
 | Banks | Independent Python layout reader, bounds/name/payload checks, metadata and FLAC STREAMINFO agreement | Downstream linker and engine compatibility |
 | Incremental builds | Source/template/compression edits; add/remove; clean-build equivalence | Large maps and overlapping concurrent invocations |
 | Recovery | Missing bank/sidecar; invalid source followed by correction | Interrupted writes and disk-full behavior |
@@ -183,7 +183,7 @@ limitation still reproduces; it does not count it as a feature acceptance pass.
 | B004 | Fixed | Tiny resampling inputs preserve frames without underflow |
 | B005 | Fixed | Only fully identical alias rows are deduplicated |
 | B006 | Fixed | Corrupt empty/populated caches rebuild assets and header identity |
-| B007 | Open | Folder enumeration encodes two assets but references only the first |
+| B007 | Open for `sound_assets`; localized folders get a row per file | Folder enumeration encodes two assets but references only the first |
 | B008 | Superseded | The FLAC encoder preserves every bit it is given; the default level then drops only the lowest bit, as Treyarch's converter does |
 | B009 | Fixed for handled failures | Failed conversion publishes no changed files; publication errors roll back |
 

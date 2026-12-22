@@ -84,6 +84,9 @@ def main():
             for name in order:
                 with tempfile.TemporaryDirectory(prefix="ultrasound-benchmark-") as directory:
                     project = Project(Path(directory), executables[name], [])
+                    # Only the shared bank is built here, and converters before 1.2.0 fail on a sound that only a language has.
+                    project.rows = [r for r in project.rows if r["Name"] != "voice"]
+                    project.aliases()
                     for index in range(args.assets):
                         path = project.root / f"sound_assets/bench{index:04}.wav"
                         with wave.open(str(path), "wb") as out:
@@ -103,7 +106,7 @@ def main():
                         measured = measure(project, scenario)
                         if args.require_journal_hits and name == "candidate":
                             actual = sum(map(int, re.findall(r"\((\d+) sources unchanged, per the NTFS journal\)", measured["stdout"])))
-                            expected = {"clean": 0, "warm": args.assets + 6, "single_edit": args.assets + 5}[scenario]
+                            expected = {"clean": 0, "warm": args.assets + 5, "single_edit": args.assets + 4}[scenario]
                             require(actual == expected, f"{scenario}: expected {expected} journal hits, got {actual}")
                             measured["journal_hits"] = actual
                         measured.update(binary=name, repetition=repetition + 1)

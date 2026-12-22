@@ -72,7 +72,7 @@ class Project:
         write(root / "project/sound/zoneconfig/audit.szc", json.dumps({
             "Name": "audit", "Sources": [{"Type": "ALIAS", "Name": "audit", "Filename": "audit.csv"}],
         }))
-        for name in ["tone", "attack", "sustain", "tail", "voice"]:
+        for name in ["tone", "attack", "sustain", "tail"]:
             audio(root / f"sound_assets/{name}.wav")
         audio(root / "sound_assets/music.wav", rate=24000, channels=2)
         audio(root / "soundloc_assets/en/voice.wav", amplitude=8000)
@@ -198,12 +198,12 @@ def pipeline(exe, report, record=False):
             else:
                 raise AssertionError(f"independent inspector accepted {label}")
         loaded = baseline["zone/snd/all/audit.all.sabl"]["assets"]
-        require(len(loaded) == 5, "cold: expected five loaded assets")
+        require(len(loaded) == 4, "cold: expected four loaded assets")
         require(loaded["sustain.LL100.pc.snd"]["looping"] == 1, "sustain must loop")
         require(len(baseline["zone/snd/en/audit.en.sabl"]["assets"]) == 1, "locale isolation")
         require(not baseline["zone/snd/fr/audit.fr.sabl"]["assets"], "empty locale")
         alias_rows = list(csv.DictReader(io.StringIO(baseline["sound/zone/audit.all.alias.sz"])))
-        require(len(alias_rows) == 4 and all(r["VolMin"] == "77" for r in alias_rows), "template inheritance")
+        require([r["Name"] for r in alias_rows] == ["asr", "music", "tone"] and all(r["VolMin"] == "77" for r in alias_rows), "template inheritance")
         require(next(r for r in alias_rows if r["Name"] == "asr")["FileTargetRelease"] == "tail.LN100.pc.snd",
                 "release alias must reference its asset")
         if record:
@@ -284,7 +284,7 @@ def pipeline(exe, report, record=False):
         project.rows.append({"Name": "added", "FileSpec": "added.wav", "Template": "base"})
         project.aliases()
         project.run("asset added")
-        require(len(read_bank(project.bank())["assets"]) == 6, "addition missing")
+        require(len(read_bank(project.bank())["assets"]) == 5, "addition missing")
         project.clean_equivalent("asset added")
         project.rows.pop()
         project.aliases()
@@ -346,10 +346,93 @@ def pipeline_bugs(exe, report):
         report["known_bugs"]["B007"] = "reproduced: two bank assets, only first referenced"
 
 
+def localized(exe, report):
+    """soundloc_assets. The expected tables are what Treyarch's converter writes for the same inputs."""
+    with tempfile.TemporaryDirectory(prefix="ultrasound-localized-") as directory:
+        project = Project(Path(directory), exe, report["runs"])
+        write(project.sound / "globals/locale.csv",
+              "Name,SearchName,DeployName,CacheName,IsShared,CompressionScale\n"
+              "all,,all,all,TRUE,1\nenglish,en,en,english,FALSE,1\nfrench,fr,fr,french,FALSE,0.85\n"
+              "german,ge,ge,german,FALSE,0.85\npolish,en,en,english,FALSE,1\n")
+        languages = {"all": "all", "english": "en", "french": "fr", "german": "ge"}
+        for name in ("en/vox/line en/vox/both en/vox/a en/vox/s en/vox/r en/vox/set/1 en/vox/set/2 en/vox/g_d en/vox/g_m "
+                     "en/vox/h_d_s en/vox/h_f_s fr/vox/both fr/vox/fronly fr/vox/g_d").split():
+            audio(project.root / f"soundloc_assets/{name}.wav", amplitude=5000)
+
+        def table(language):
+            prefix = "" if language == "all" else language + "/"
+            path = project.root / f"pc/{prefix}sound/zone/audit.{language}.alias.sz"
+            rows = csv.DictReader(io.StringIO(path.read_text(encoding="utf-8")))
+            return [tuple(filter(None, (r["Name"], r["ContextValue2"], r["FileTarget"], r["FileTargetSustain"],
+                                        r["FileTargetRelease"]))) for r in rows]
+
+        def build(label, rows, expected):
+            fields = ["Name", "Template", "FileSpec", "FileSpecSustain", "FileSpecRelease", "Storage", "Duck",
+                      "Secondary", "ContextType2", "ContextValue2"]
+            write_csv(project.sound / "aliases/audit.csv", fields, [{"Template": "base", **r} for r in rows])
+            result = project.run("localized: " + label, languages=languages)
+            for language, deploy in languages.items():
+                require(table(language) == expected.get(language, []),
+                        f"localized {label} [{language}]: {table(language)}")
+                banked = {name for ext in ("sabl", "sabs")
+                          for name in read_bank(project.root / f"pc/zone/snd/{deploy}/audit.{deploy}.{ext}")["assets"]}
+                named = {cell for row in table(language) for cell in row if cell.endswith(".snd")}
+                require(banked == named, f"localized {label} [{language}]: bank holds {banked}, table names {named}")
+            return result
+
+        def gendered(name, spec):
+            return [{"Name": name, "FileSpec": spec, "ContextType2": "plr_gender", "ContextValue2": value}
+                    for value in ("male", "female")]
+
+        shared = {"Name": "shared", "FileSpec": "tone.wav"}
+        result = build("languages", [
+            shared,
+            {"Name": "line", "FileSpec": "vox/line.wav", "Storage": "STREAMED", "Duck": "vox_duck"},
+            {"Name": "both", "FileSpec": "vox/both.wav"},
+            {"Name": "fronly", "FileSpec": "vox/fronly.wav"},
+            {"Name": "nofile", "Secondary": "shared"},
+            {"Name": "asr", "FileSpec": "vox/a.wav", "FileSpecSustain": "vox/s.wav", "FileSpecRelease": "vox/r.wav"},
+        ], {
+            "all": [("nofile",), ("shared", "tone.LN100.pc.snd")],
+            "english": [("asr", "en\\vox\\a.LN100.pc.snd", "en\\vox\\s.LL100.pc.snd", "en\\vox\\r.LN100.pc.snd"),
+                        ("both", "en\\vox\\both.LN100.pc.snd"), ("line", "en\\vox\\line.SN100.pc.snd")],
+            "french": [("both", "fr\\vox\\both.LN85.pc.snd"), ("fronly", "fr\\vox\\fronly.LN85.pc.snd")],
+        })
+        require("warning" not in result.stderr, "ordinary localized sounds must not warn")
+        ducks = (project.root / "pc/sound/zone/audit.all.ducklist.sz").read_text().split()
+        require(ducks == ["Name", "vox_duck"], f"a localized alias's duck left the shared duck list: {ducks}")
+        build("player gender", gendered("g", "vox/g_d.wav") + gendered("h", "vox/h_d_s.wav"), {
+            "english": [("g", "female", "en\\vox\\g_d.LN100.pc.snd"), ("g", "male", "en\\vox\\g_m.LN100.pc.snd"),
+                        ("h", "male", "en\\vox\\h_d_s.LN100.pc.snd"), ("h", "female", "en\\vox\\h_f_s.LN100.pc.snd")],
+            "french": [("g", "female", "fr\\vox\\g_d.LN85.pc.snd"), ("g", "male", "fr\\vox\\g_d.LN85.pc.snd")],
+        })
+        build("folder", [{"Name": "set", "FileSpec": "vox/set"}], {
+            "english": [("set", "en\\vox\\set\\1.LN100.pc.snd"), ("set", "en\\vox\\set\\2.LN100.pc.snd")]})
+        result = build("split between locales", [
+            shared, {"Name": "split", "FileSpec": "vox/a.wav", "FileSpecSustain": "tone.wav"},
+        ], {"all": [("shared", "tone.LN100.pc.snd")]})
+        require("alias 'split' is left out of [all]" in result.stderr, "a split alias must be reported")
+        before = project.snapshot()
+        audio(project.root / "sound_assets/vox/line.wav")
+        for label, spec, message in [("missing everywhere", "vox/gone.wav", "no files matched filespec"),
+                                     ("shared and localized", "vox/line.wav", "both localized and not localized")]:
+            write_csv(project.sound / "aliases/audit.csv", ["Name", "Template", "FileSpec"],
+                      [{"Name": "bad", "Template": "base", "FileSpec": spec}])
+            for language in languages:
+                failed = project.run(f"localized: {label} [{language}]", success=False, languages=(language,))
+                require(message in failed.stderr, f"{label}: {failed.stderr}")
+        require(project.snapshot() == before, "failed localized builds changed deployed outputs")
+        report["localized"] = "passed"
+
+
 def migration(reference, candidate, alternate, report):
     with tempfile.TemporaryDirectory(prefix="ultrasound-migration-") as directory:
         project = Project(Path(directory), reference, report["runs"])
+        # Before 1.2.0 the shared build failed on a sound that only a language has.
+        shared_voice = project.root / "sound_assets/voice.wav"
+        audio(shared_voice)
         project.run("previous converter")
+        shared_voice.unlink()
         previous = project.snapshot()
         project.exe = candidate
         project.run("migrate previous cache")
@@ -427,6 +510,7 @@ def main():
         exe = REPO / "target/release/ultrasound.exe"
         report["executable_sha256"] = digest(exe.read_bytes())
         pipeline(exe, report, args.record_baseline)
+        localized(exe, report)
         if args.migration_reference:
             migration(args.migration_reference.resolve(strict=True), exe,
                       args.alternate_executable.resolve(strict=True) if args.alternate_executable else None, report)

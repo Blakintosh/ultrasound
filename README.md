@@ -35,7 +35,7 @@ have use it without any change to your project.
 
 Download `ultrasound-setup.exe` from the [Releases](https://github.com/Blakintosh/ultrasound/releases) page and
 choose Install. It puts `snd_convert.exe` and `libFLAC.dll` into `<BO3>\sound`, and keeps Treyarch's copies in a
-hidden `sound\.gscode-backups` folder.
+hidden `sound\.bo3mt-backups` folder.
 
 To install by hand, unzip `ultrasound-X.Y.Z-win-x64.zip` into your `Call of Duty Black Ops III` folder; its
 `sound` folder goes over the one already there. Keep a copy of Treyarch's `snd_convert.exe` first if you want
@@ -63,8 +63,8 @@ itself. `snd_convert --check-update --json` prints what such a program needs (`c
 Open the setup and choose Uninstall. It puts Treyarch's converter back and removes everything it added.
 
 To do it by hand, with the Mod Tools closed, move `snd_convert.exe` and `libFLAC.dll` from
-`<BO3>\sound\.gscode-backups\` up into `<BO3>\sound\`, replacing the files there, then delete
-`<BO3>\sound\.gscode-backups\`. The folder is hidden; in File Explorer choose View > Show > Hidden items. Or
+`<BO3>\sound\.bo3mt-backups\` up into `<BO3>\sound\`, replacing the files there, then delete
+`<BO3>\sound\.bo3mt-backups\` (`.gscode-backups` if you installed 1.1.0 or earlier). The folder is hidden; in File Explorer choose View > Show > Hidden items. Or
 verify the Mod Tools in Steam, which puts Treyarch's files back.
 
 To remove Ultrasound's cached data as well, delete `%LOCALAPPDATA%\gscode\ultrasound`, and the `*.usn.json`
@@ -76,7 +76,7 @@ files beside your map's cached banks in `sound\zone\CachedBanks`. Its entry in t
 `snd_convert.exe --capabilities` prints one line of JSON and exits, without reading or updating anything:
 
 ```json
-{"features":["stock-sounds"],"id":"ultrasound","stock_sound_contract":[1,1],"version":"1.1.0"}
+{"features":["stock-sounds"],"id":"ultrasound","stock_sound_contract":[1,1],"version":"1.2.0"}
 ```
 
 `stock_sound_contract` is the range of `<zone>.stocksound.json` versions it reads. Treyarch's converter and
@@ -102,6 +102,13 @@ Set the environment variable `ULTRASOUND_FULL_HASH` to any value to make Ultraso
 file on every build, rather than trusting the NTFS journal. Builds are slower; use it if you suspect files have
 changed without Windows knowing, such as after disk corruption.
 
+## Localized sounds
+
+Put a sound that differs by language in `soundloc_assets\<language>\` instead of `sound_assets\`, with the same path
+under each language, and name it in the alias without the language: `vox\line.wav` finds
+`soundloc_assets\en\vox\line.wav` for English and `soundloc_assets\fr\vox\line.wav` for French. The folder names are the
+`SearchName` column of `share\raw\sound\globals\locale.csv`. A sound can be shared or localized, not both.
+
 ## Performance
 
 Measured on `zm_reactorfour`, a map with 7,898 sounds and 768 MB of banks, on one machine with 16 logical CPUs:
@@ -120,8 +127,8 @@ Ultrasound aims to build everything Treyarch's converter builds. If a sound buil
 `snd_convert` but not with Ultrasound, or sounds different in game, please
 [file an issue](https://github.com/Blakintosh/ultrasound/issues) with the alias and source file.
 
-Known limit: a FileSpec that names a folder rather than a file encodes every file in it, but the alias plays
-only the first.
+Known limit: a FileSpec that names a folder in `sound_assets` rather than a file encodes every file in it, but
+the alias plays only the first.
 
 ## Building from source
 
