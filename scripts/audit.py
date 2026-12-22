@@ -413,15 +413,19 @@ def localized(exe, report):
         ], {"all": [("shared", "tone.LN100.pc.snd")]})
         require("alias 'split' is left out of [all]" in result.stderr, "a split alias must be reported")
         before = project.snapshot()
-        audio(project.root / "sound_assets/vox/line.wav")
-        for label, spec, message in [("missing everywhere", "vox/gone.wav", "no files matched filespec"),
-                                     ("shared and localized", "vox/line.wav", "both localized and not localized")]:
-            write_csv(project.sound / "aliases/audit.csv", ["Name", "Template", "FileSpec"],
-                      [{"Name": "bad", "Template": "base", "FileSpec": spec}])
-            for language in languages:
-                failed = project.run(f"localized: {label} [{language}]", success=False, languages=(language,))
-                require(message in failed.stderr, f"{label}: {failed.stderr}")
+        write_csv(project.sound / "aliases/audit.csv", ["Name", "Template", "FileSpec"],
+                  [{"Name": "bad", "Template": "base", "FileSpec": "vox/gone.wav"}])
+        for language in languages:
+            failed = project.run(f"localized: missing everywhere [{language}]", success=False, languages=(language,))
+            require("no files matched filespec" in failed.stderr, failed.stderr)
         require(project.snapshot() == before, "failed localized builds changed deployed outputs")
+        # Treyarch's converter refuses this one. 1.1.0 needed the shared copy, so it only warns.
+        audio(project.root / "sound_assets/vox/line.wav")
+        result = build("shared and localized", [
+            {"Name": "one", "FileSpec": "vox/line.wav"}, {"Name": "two", "FileSpec": "vox/line.wav"},
+        ], {"all": [(name, "vox\\line.LN100.pc.snd") for name in ("one", "two")],
+            "english": [(name, "en\\vox\\line.LN100.pc.snd") for name in ("one", "two")]})
+        require(result.stderr.count("is both shared and localized") == 1, f"expected one warning: {result.stderr}")
         report["localized"] = "passed"
 
 

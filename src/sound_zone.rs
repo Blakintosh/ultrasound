@@ -225,6 +225,12 @@ impl SoundZone {
                 .into_par_iter()
                 .map(|alias| context.expand(alias))
                 .collect::<Result<Vec<_>, String>>()?;
+        // Once per zone: every build includes the shared locale.
+        if language.is_shared {
+            for warning in context.roots.warnings() {
+                eprintln!("warning: {warning}");
+            }
+        }
 
         let mut loaded_origins: HashMap<String, String> = HashMap::new();
         let mut streamed_origins: HashMap<String, String> = HashMap::new();

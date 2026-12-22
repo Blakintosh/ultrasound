@@ -13,8 +13,10 @@ Localized sounds in `soundloc_assets` now build as they do with Treyarch's conve
 * An alias with the `plr_gender` context in `ContextType2` and a FileSpec ending in `_d.wav` or `_d_s.wav` plays the
   language's `_m` or `_f` recording when there is one.
 * A FileSpec that names a folder in `soundloc_assets` plays every file in it, not only the first.
-* A sound that is in both `sound_assets` and `soundloc_assets` is now an error that names both files, as with Treyarch's
-  converter. Keep one of them. So is a sound that no language has, whichever language is being built.
+* A sound that is in both `sound_assets` and `soundloc_assets` builds as before, with a warning that names both files:
+  either recording may play. Earlier versions needed the shared copy; if the sound differs by language, delete it. Treyarch's
+  converter refuses such a sound, and a later release will too.
+* A sound that no language has is an error whichever language is being built.
 * An alias whose FileSpec, FileSpecSustain and FileSpecRelease aren't all in the same language is left out, as with
   Treyarch's converter, but now with a warning.
 

@@ -1,4 +1,6 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use crate::env::Env;
 use crate::tables::alias_enums::{AliasLooping, AliasStorage};
@@ -22,6 +24,8 @@ pub struct AssetRoots {
     localized_base: PathBuf,
     /// (SearchName, folder). Several languages can share a SearchName (`english` and `polish` are both `en`).
     localized: Vec<(String, PathBuf)>,
+    /// Specs found in both trees, with a file from each; see [`AssetRoots::warnings`].
+    both: Mutex<BTreeMap<String, (PathBuf, PathBuf)>>,
 }
 
 impl AssetRoots {
@@ -42,7 +46,25 @@ impl AssetRoots {
             shared: env.get_source_asset_dir(false),
             localized_base,
             localized,
+            both: Mutex::default(),
         }
+    }
+
+    /// One warning for each spec that is both shared and localized, however many aliases name it.
+    pub fn warnings(&self) -> Vec<String> {
+        self.both
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(spec, (shared, localized))| {
+                format!(
+                    "sound '{}' is both shared and localized, so either recording may play: {} and {}. If it differs by language, delete the shared one",
+                    spec,
+                    shared.display(),
+                    localized.display()
+                )
+            })
+            .collect()
     }
 
     /// The files `spec` names in `language`'s own tree.
@@ -62,7 +84,8 @@ impl AssetRoots {
 
     /// The files `spec` names for `language`: empty when only other locales have it, which is normal (the shared
     /// bank has no localized sounds, a language's bank has nothing else). As in Treyarch's converter, a spec that
-    /// no locale has is an error, and so is one that is both shared and localized.
+    /// no locale has is an error. One that is both shared and localized is an error there too, but only a warning
+    /// here: before 1.2.0 the shared build failed without a shared copy, so projects have both.
     fn find(&self, language: &RowLocale, spec: &str) -> Result<Vec<PathBuf>, String> {
         let shared = enumerate_sources(&self.shared.join(spec))?;
         let mut localized = None;
@@ -73,20 +96,26 @@ impl AssetRoots {
             }
         }
         match (shared.first(), localized) {
-            (None, None) => Err(format!(
-                "no files matched filespec '{}' (looked in {} and each language in {})",
-                spec,
-                self.shared.join(spec).display(),
-                self.localized_base.display()
-            )),
-            (Some(shared), Some(localized)) => Err(format!(
-                "filespec '{}' is both localized and not localized: {} and {}. Keep one of them",
-                spec,
-                shared.display(),
-                localized.display()
-            )),
-            _ if language.is_shared => Ok(shared),
-            _ => self.own(language, spec),
+            (None, None) => {
+                return Err(format!(
+                    "no files matched filespec '{}' (looked in {} and each language in {})",
+                    spec,
+                    self.shared.join(spec).display(),
+                    self.localized_base.display()
+                ));
+            }
+            (Some(shared), Some(localized)) => {
+                self.both
+                    .lock()
+                    .unwrap()
+                    .insert(spec.to_string(), (shared.clone(), localized));
+            }
+            _ => {}
+        }
+        if language.is_shared {
+            Ok(shared)
+        } else {
+            self.own(language, spec)
         }
     }
 }
@@ -340,6 +369,7 @@ mod tests {
             shared: root.join("sound_assets"),
             localized: vec![("en".into(), base.join("en"))],
             localized_base: base,
+            both: Mutex::default(),
         };
         let count = |locale: &RowLocale, spec: &str| roots.find(locale, spec).unwrap().len();
 
@@ -352,9 +382,15 @@ mod tests {
         for locale in &locales {
             let missing = roots.find(locale, "gone.wav").unwrap_err();
             assert!(missing.contains("no files matched"), "{missing}");
-            let both = roots.find(locale, "dup.wav").unwrap_err();
-            assert!(both.contains("both localized and not"), "{both}");
         }
+
+        assert!(roots.warnings().is_empty());
+        assert_eq!(count(&all, "dup.wav"), 1);
+        assert_eq!(count(&english, "dup.wav"), 1);
+        assert_eq!(count(&french, "dup.wav"), 0);
+        let warnings = roots.warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("'dup.wav' is both shared and localized"));
         std::fs::remove_dir_all(root).unwrap();
     }
 

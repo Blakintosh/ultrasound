@@ -107,7 +107,8 @@ changed without Windows knowing, such as after disk corruption.
 Put a sound that differs by language in `soundloc_assets\<language>\` instead of `sound_assets\`, with the same path
 under each language, and name it in the alias without the language: `vox\line.wav` finds
 `soundloc_assets\en\vox\line.wav` for English and `soundloc_assets\fr\vox\line.wav` for French. The folder names are the
-`SearchName` column of `share\raw\sound\globals\locale.csv`. A sound can be shared or localized, not both.
+`SearchName` column of `share\raw\sound\globals\locale.csv`. A sound should be shared or localized, not both:
+Ultrasound warns about it, and Treyarch's converter refuses it.
 
 ## Performance
 
